@@ -1,0 +1,172 @@
+blueprint:
+  name: Buitenlamp - Zonsondergang, Nacht & Beweging
+  description: >
+    Buitenlamp gaat aan bij zonsondergang (instelbaar aantal minuten voor/na),
+    uit op een instelbare tijd, daarna alleen aan bij beweging,
+    en blijft uit na zonsopkomst (instelbaar aantal minuten voor/na).
+  domain: automation
+  input:
+    licht_entiteit:
+      name: Buitenlamp(en)
+      description: De lamp of lampengroep die je wilt aansturen.
+      selector:
+        target:
+          entity:
+            domain: light
+
+    motion_sensor:
+      name: Bewegingssensor
+      description: De bewegingssensor voor de nachtfase.
+      selector:
+        entity:
+          domain: binary_sensor
+          device_class: motion
+
+    zonsondergang_offset:
+      name: Offset zonsondergang (minuten)
+      description: >
+        Positief = minuten NA zonsondergang. Negatief = minuten VOOR zonsondergang.
+      default: 0
+      selector:
+        number:
+          min: -120
+          max: 120
+          step: 1
+          unit_of_measurement: minuten
+          mode: slider
+
+    uit_tijd:
+      name: Lampen uit om
+      description: Tijdstip waarop de lamp uitgaat en alleen nog bij beweging aangaat.
+      default: "23:00:00"
+      selector:
+        time: {}
+
+    motion_licht_duur:
+      name: Brandduur bij beweging (seconden)
+      description: Hoe lang de lamp aan blijft na beweging (in de nachtfase).
+      default: 120
+      selector:
+        number:
+          min: 10
+          max: 600
+          step: 10
+          unit_of_measurement: seconden
+          mode: slider
+
+    zonsopkomst_offset:
+      name: Offset zonsopkomst (minuten)
+      description: >
+        Positief = minuten NA zonsopkomst. Negatief = minuten VOOR zonsopkomst.
+      default: 0
+      selector:
+        number:
+          min: -120
+          max: 120
+          step: 1
+          unit_of_measurement: minuten
+          mode: slider
+
+variables:
+  motion_sensor: !input motion_sensor
+  licht_entiteit: !input licht_entiteit
+  motion_licht_duur: !input motion_licht_duur
+  zonsondergang_offset: !input zonsondergang_offset
+  zonsopkomst_offset: !input zonsopkomst_offset
+
+trigger:
+  # Trigger 1: Zonsondergang (met offset)
+  - platform: sun
+    event: sunset
+    offset: "{{ '%+d' % (zonsondergang_offset | int) }}:00:00"
+    id: zonsondergang
+
+  # Trigger 2: Instelbare uittijd
+  - platform: time
+    at: !input uit_tijd
+    id: uit_tijd
+
+  # Trigger 3: Beweging in nachtfase
+  - platform: state
+    entity_id: !input motion_sensor
+    to: "on"
+    id: beweging
+
+  # Trigger 4: Zonsopkomst (met offset) - alles uit
+  - platform: sun
+    event: sunrise
+    offset: "{{ '%+d' % (zonsopkomst_offset | int) }}:00:00"
+    id: zonsopkomst
+
+condition: []
+
+action:
+  - choose:
+
+      # --- Zonsondergang: lamp aan ---
+      - conditions:
+          - condition: trigger
+            id: zonsondergang
+        sequence:
+          - action: light.turn_on
+            target: !input licht_entiteit
+
+      # --- Instelbare uittijd: lamp uit ---
+      - conditions:
+          - condition: trigger
+            id: uit_tijd
+        sequence:
+          - action: light.turn_off
+            target: !input licht_entiteit
+
+      # --- Beweging in nachtfase: lamp aan, dan uit na X seconden ---
+      - conditions:
+          - condition: trigger
+            id: beweging
+          - condition: time
+            after: !input uit_tijd
+            before: "00:00:01"  # tot middernacht
+          - condition: sun
+            before: sunrise
+            before_offset: "{{ '%+d' % (zonsopkomst_offset | int) }}:00:00"
+        sequence:
+          - action: light.turn_on
+            target: !input licht_entiteit
+          - delay:
+              seconds: "{{ motion_licht_duur }}"
+          - condition: state
+            entity_id: !input motion_sensor
+            state: "off"
+          - action: light.turn_off
+            target: !input licht_entiteit
+
+      # --- Beweging na middernacht tot zonsopkomst ---
+      - conditions:
+          - condition: trigger
+            id: beweging
+          - condition: time
+            after: "00:00:00"
+            before: "12:00:00"
+          - condition: sun
+            before: sunrise
+            before_offset: "{{ '%+d' % (zonsopkomst_offset | int) }}:00:00"
+        sequence:
+          - action: light.turn_on
+            target: !input licht_entiteit
+          - delay:
+              seconds: "{{ motion_licht_duur }}"
+          - condition: state
+            entity_id: !input motion_sensor
+            state: "off"
+          - action: light.turn_off
+            target: !input licht_entiteit
+
+      # --- Zonsopkomst: lamp uit, geen beweging meer ---
+      - conditions:
+          - condition: trigger
+            id: zonsopkomst
+        sequence:
+          - action: light.turn_off
+            target: !input licht_entiteit
+
+mode: restart
